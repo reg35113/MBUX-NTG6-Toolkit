@@ -26,8 +26,18 @@ echo "[build] using CC=$CC  src=$SRC  out=$BIN"
 # belt-and-suspenders: strip any compiler-emitted GNU-property (BTI/PAC) note old glibc might choke on.
 objcopy --remove-section .note.gnu.property "$GCONV" 2>/dev/null || true
 strip --strip-unneeded "$GCONV" 2>/dev/null || true
-# launcher: normal libc (ran fine on the HU's glibc 2.21). Re-execs pkexec, argc==0.
-"$CC" -O2 -o "$LAUNCH" "$SRC"
+# launcher: normal libc, but it must RUN on the HU's glibc 2.21. A plain "$CC -O2" build on a
+# modern toolchain (e.g. Debian 13) emits a GLIBC_2.34 symbol-version requirement and the
+# launcher dies on the HU with: /lib/libc.so.6: version `GLIBC_2.34' not found
+# Build it with zig targeting an old glibc instead. No silent fallback: if zig is missing,
+# fail here rather than staging a launcher that cannot run on the HU.
+command -v zig >/dev/null 2>&1 || {
+  echo "FAIL: zig is required to build pwnkit-launcher for the HU's glibc 2.21."
+  echo "      Install zig (https://ziglang.org/download/) and re-run; a plain gcc build"
+  echo "      on a modern toolchain produces a launcher the HU cannot execute."
+  exit 4
+}
+zig cc -target aarch64-linux-gnu.2.17 -O2 -o "$LAUNCH" "$SRC"
 
 echo "[build] done:"
 ls -la "$GCONV" "$LAUNCH"
@@ -48,5 +58,14 @@ if [ "$NEEDED" != 0 ] || [ "$GLIBCV" != 0 ] || [ "$PROP" != 0 ]; then
   echo "      Inspect readelf -d/-V/-n above; do NOT ship until all three are 0."
   exit 3
 fi
-echo "[build] OK — freestanding module, no deps; staged in $BIN/ as pwnkit-gconv.so + pwnkit-launcher."
+
+echo "[verify] launcher must not require glibc newer than the HU's 2.21:"
+LAUNCH_GLIBC=$(readelf -VW "$LAUNCH" 2>/dev/null | grep -o 'GLIBC_[0-9][0-9.]*' | sort -uV | tail -n 1 || true)
+echo "   launcher max GLIBC requirement: ${LAUNCH_GLIBC:-none} (must be <= GLIBC_2.21)"
+if [ -n "$LAUNCH_GLIBC" ] && [ "$(printf '%s\n%s\n' "$LAUNCH_GLIBC" "GLIBC_2.21" | sort -V | tail -n 1)" != "GLIBC_2.21" ]; then
+  echo "FAIL: launcher requires $LAUNCH_GLIBC, newer than the HU's glibc 2.21; it would not run on the HU."
+  exit 5
+fi
+
+echo "[build] OK — freestanding module, no deps; launcher targets old glibc; staged in $BIN/ as pwnkit-gconv.so + pwnkit-launcher."
 echo "[build] setup.sh stages these to the HU over the channel; preflight checks they're present."
