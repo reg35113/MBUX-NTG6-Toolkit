@@ -7,7 +7,7 @@ TKIT="${TKIT:-$(cd "$MODDIR/../.." && pwd)}"                          # toolkit 
 . "$TKIT/setup/config.sh"
 
 # ====================== CarPlay FULLSCREEN (field-proven) ======================
-# Two independent levers, BOTH required (window + stream aspect must match = 2.667):
+# Two independent levers, BOTH required (window + stream aspect must match = 8:3):
 RUI=/opt/remoteui/bin/RemoteUI                                   # the window-selector ELF (on RO /opt)
 RUI_BUILDID=54eb50bdcd49c540acad2bd6c82ed3408bfbd548             # offsets valid ONLY for this build
 RUI_MD5_STOCK=efd5f66e5bafeb7ea4584ec49bf74769                  # stock on-disk md5
@@ -19,7 +19,11 @@ FS_OFF1_ORIG=01a08052; FS_OFF1_NEW=01f08052; FS_OFF1_B64=AfCAUg==
 FS_OFF2_ORIG=81588052; FS_OFF2_NEW=015a8052; FS_OFF2_B64=AVqAUg==
 # the ini (stream aspect) lever, on writable /var:
 CP_INI=/var/opt/remoteui/configuration/CarPlay/carplay25.ini
-CP_PHYSW_STOCK=195; CP_PHYSW_FULL=288   # PhysicalWidth 195->288 (KEEP PhysicalHeight=108 = height-keyed regen sentinel)
+# PhysicalWidth is panel-specific; these are the 12.3" panel's values. For another display, set
+# CP_PHYSW_STOCK to its factory PhysicalWidth and recompute CP_PHYSW_FULL = PhysicalHeight x
+# (panel_w / panel_h) from its pixel aspect (see RECIPE.md). Leave PhysicalHeight itself unchanged —
+# editing it triggers an ini regen that wipes the change.
+CP_PHYSW_STOCK=195; CP_PHYSW_FULL=288
 # backups (on HU /var, survive reboot) — revert sources:
 FS_BK_DIR=/var/opt/swmp/mbtk/fs
 RUI_ORIG=$FS_BK_DIR/RemoteUI.orig
