@@ -123,33 +123,31 @@ b64=AVqAUg==` — exactly the values in `config.sh`. (To *decode* an unknown sto
 
 ## 4. Update `config.sh`, then run the scripts unchanged
 
-Edit `mods/carplay-fullscreen/config.sh` — replace the whole fullscreen block's identity + offsets:
+Edit `mods/carplay-fullscreen/config.sh` — replace the fullscreen block's identity + `FS_PATCHES`
+tuples (`decimal_offset:orig_hex:new_hex:new_base64`):
 ```sh
 RUI_BUILDID=<new build-id>
 RUI_MD5_STOCK=<md5 of the pulled stock binary>
 RUI_MD5_PATCHED=<fill in AFTER a dry patch: md5 of the patched copy — see note>
-FS_OFF1=<decimal file offset of the WIDTH movz>
-FS_OFF2=<decimal file offset of the HEIGHT movz>
-FS_OFF1_ORIG=<stock width word hex, LE>   ; FS_OFF1_NEW=01f08052 ; FS_OFF1_B64=AfCAUg==
-FS_OFF2_ORIG=<stock height word hex, LE>  ; FS_OFF2_NEW=015a8052 ; FS_OFF2_B64=AVqAUg==
+FS_PATCHES="<e1_w_off>:<orig>:01f08052:AfCAUg== <e2_w_off>:<orig>:01f08052:AfCAUg== <e2_h_off>:<orig>:015a8052:AVqAUg=="
 ```
-`RUI_MD5_PATCHED` is just the md5 after applying the two 4-byte edits — compute it on the Pi so the
-status/verify gates have the right target:
+`RUI_MD5_PATCHED` is just the md5 after applying all tuples in `FS_PATCHES` — compute it on the Pi
+so the status/verify gates have the right target:
 ```sh
 cp ~/mbtk_artifacts/RemoteUI /tmp/r.new
 python3 - <<'PY'
 import base64
-f=open('/tmp/r.new','r+b'); 
-for off,b64 in [(<FS_OFF1>, 'AfCAUg=='), (<FS_OFF2>, 'AVqAUg==')]:
+f=open('/tmp/r.new','r+b')
+for off,b64 in [(<e1_w_off>, 'AfCAUg=='), (<e2_w_off>, 'AfCAUg=='), (<e2_h_off>, 'AVqAUg==')]:
     f.seek(off); f.write(base64.b64decode(b64))
 f.close()
 PY
 md5sum /tmp/r.new          # -> this is RUI_MD5_PATCHED
 ```
 Everything downstream is already generic: `fullscreen.sh` injects these constants as the HU-side
-header, and `hu_test`/`hu_persist`/`hu_status` read the offsets/bytes/md5s from them. **No HU-side
-script needs editing** — the gates (`md5 == RUI_MD5_STOCK`, `hu_rb off1 == FS_OFF1_ORIG`) now match the
-new build and the same `status → test → persist → revert` flow applies.
+header, and `hu_test`/`hu_persist`/`hu_status` iterate over `FS_PATCHES`. **No HU-side script needs
+editing** — the gates (`md5 == RUI_MD5_STOCK`, every `FS_PATCHES` site == `orig`) now match the new
+build and the same `status → test → persist → revert` flow applies.
 
 ---
 
@@ -200,36 +198,43 @@ PhysicalWidth = PhysicalHeight × (panel_width / panel_height)
              = 108 × (1920 / 720) = 288        # keep PhysicalHeight at its stock value
 ```
 Keep `PhysicalHeight` **unchanged** (it's the height-keyed regen sentinel — changing only width avoids
-an ini regen that would wipe the edit). If a future panel isn't 1920×720, recompute `CP_PHYSW_FULL`
+an ini regen that would wipe the edit). If a future panel isn't 1920×720, recompute `PhysicalWidth`
 from its real pixel aspect; the `hu_ini.sh` logic is otherwise unchanged.
-Stock `PhysicalWidth`/`PhysicalHeight` values differ by model/display (e.g., GLE 12.3" uses
-`195 × 108` → `288 × 108`; GLC 10.25" uses `162.53 × 91.4` → `243.73 × 91.4`). On `DisplayType`
-enum 1 (10.25" GLC), updating **`Width=1280` → `1920`** (keeping `Height=720`) in `carplay25.ini`
-is also required so touchscreen input maps across the full `1920`-pixel width instead of only the
-left `1280` pixels.
+Stock `PhysicalWidth`/`PhysicalHeight` values depend on the panel size (`DisplayType` enum), not
+the vehicle model (both GLC and GLE ship in 10.25″ and 12.3″ configs):
+- **`DisplayType` enum 1 (10.25″ `1920×720`):** `PhysicalHeight=91.4`, `PhysicalWidth=162.53 → 243.73`, `Width=1280 → 1920`, `Height=720` (already `720`).
+- **`DisplayType` enum 2 (12.3″ `1920×720`):** `PhysicalHeight=108`, `PhysicalWidth=195 → 288`, `Width=1280 → 1920`, `Height=708 → 720`.
+
+Updating **`Width=1920`** and **`Height=720`** in `carplay25.ini` alongside `PhysicalWidth` is
+required on **both** panels so `libconn_carplay.so`'s touch HID descriptor reports the full
+`1920×720` coordinate range (otherwise outer-edge taps are dead/misaligned).
 
 ---
 
-## Tested variant: `DisplayType` enum 1 (2020 GLC X253, 10.25" `1920×720`)
+## Supported panel variants (`DisplayType` enum 1 & enum 2, BuildID `54eb50bd…`)
 
-Same stock `RemoteUI` binary (`BuildID 54eb50bdcd49c540acad2bd6c82ed3408bfbd548`, stock md5
-`efd5f66e5bafeb7ea4584ec49bf74769`, `apilevel/ntg6/081`), but the CarPlay window-selector switch
-at `0x461b5c` takes the **enum 1** branch instead of the GLE enum 2 branch (`0x461bb4`/`0x461bbc`):
+The same stock `RemoteUI` binary (`BuildID 54eb50bdcd49c540acad2bd6c82ed3408bfbd548`, stock md5
+`efd5f66e5bafeb7ea4584ec49bf74769`, `apilevel/ntg6/081`) handles all display types via the CarPlay
+window-selector switch at `0x461b5c`:
 
-| Field | Enum 2 (GLE 12.3", `config.sh` default) | Enum 1 (GLC 10.25", verified) |
+| Field | Enum 1 (10.25″ `1920×720`, e.g. 2020 GLC X253) | Enum 2 (12.3″ `1920×720`, e.g. 2020 GLE / 2021 S213) |
 |---|---|---|
-| Width offset (`MOVZ W1`) | `0x461bb4` (`4594612`): `1280 → 1920` (`01a08052` → `01f08052`) | `0x461b94` (`4594580`): `1280 → 1920` (`01a08052` → `01f08052`) |
-| Height offset (`MOVZ W1`) | `0x461bbc` (`4594620`): `708 → 720` (`81588052` → `015a8052`) | `0x461b9c` (`4594588`): already `720` (`015a8052`, unchanged) |
-| Patched `RemoteUI` md5 | `534dee2294d59de5904203cda9c323cd` | `95ef4a4d58ec520259fc29b82fc08f46` |
-| `carplay25.ini` `PhysicalWidth` | `195 → 288` (`PhysicalHeight=108`) | `162.53 → 243.73` (`PhysicalHeight=91.4`) |
-| `carplay25.ini` `Width` | `1280` (unchanged) | `1280 → 1920` (`Height=720`, fixes full-width touch) |
+| Width offset (`MOVZ W1`) | `0x461b94` (`4594580`): `1280 → 1920` (`01a08052` → `01f08052`) | `0x461bb4` (`4594612`): `1280 → 1920` (`01a08052` → `01f08052`) |
+| Height offset (`MOVZ W1`) | `0x461b9c` (`4594588`): already `720` (`015a8052`, unchanged) | `0x461bbc` (`4594620`): `708 → 720` (`81588052` → `015a8052`) |
+| `carplay25.ini` `PhysicalHeight` (sentinel) | `91.4` (unchanged) | `108` (unchanged) |
+| `carplay25.ini` `PhysicalWidth` | `162.53 → 243.73` | `195 → 288` |
+| `carplay25.ini` `Width × Height` | `1280×720 → 1920×720` | `1280×708 → 1920×720` |
 
-Persisted on-disk and verified across a full car/HU cold power cycle (fullscreen video, correct
-aspect ratio, and full-width 1:1 touch). Run the scripts with `PROFILE=glc`:
+Because the enum-1 and enum-2 switch arms are disjoint, `mods/carplay-fullscreen/` patches **all
+three** sites in one generic pass (combined patched md5 `2189a08ba78ec2dec89d0563e16534fd`; legacy
+single-enum md5s `95ef4a4d58ec520259fc29b82fc08f46` [enum 1] and `534dee2294d59de5904203cda9c323cd`
+[enum 2]) and auto-detects the panel in `carplay25.ini` from `PhysicalHeight` — no profile flag is
+needed. (`DisplayType` enum 0 is a `960×540` display, likely 7″, and is left untouched until its
+target full width is verified.)
 
 ```sh
-PROFILE=glc bash mods/carplay-fullscreen/fullscreen.sh status
-PROFILE=glc bash mods/carplay-fullscreen/fullscreen.sh ini
-PROFILE=glc bash mods/carplay-fullscreen/fullscreen.sh test
-PROFILE=glc bash mods/carplay-fullscreen/fullscreen.sh persist
+bash mods/carplay-fullscreen/fullscreen.sh status
+bash mods/carplay-fullscreen/fullscreen.sh ini
+bash mods/carplay-fullscreen/fullscreen.sh test
+bash mods/carplay-fullscreen/fullscreen.sh persist
 ```
